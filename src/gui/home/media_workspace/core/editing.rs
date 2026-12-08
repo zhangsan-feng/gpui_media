@@ -23,8 +23,25 @@ impl MediaWorkspace {
                 ..Default::default()
             };
         }
-        if self.clip.timeline.is_none() {
-            if let Some(duration) = state.duration.filter(|value| !value.is_zero()) {
+        if let Some(duration) = state.duration.filter(|value| !value.is_zero()) {
+            if let (Some(previous), Some(timeline)) =
+                (self.clip.source_duration, self.clip.timeline.as_mut())
+            {
+                if previous != duration {
+                    timeline.update_source_duration(previous, duration);
+                    self.clip.source_duration = Some(duration);
+                    let edited_duration = timeline.duration();
+                    for selection in &mut self.clip.selections {
+                        selection.end = selection.end.min(edited_duration);
+                    }
+                    self.clip.selections.retain(|range| range.start < range.end);
+                    log::info!(
+                        "[media-editor:duration] source corrected: item_id={} previous={previous:?} duration={duration:?} edited={edited_duration:?}",
+                        state.player.id
+                    );
+                }
+            } else if self.clip.timeline.is_none() {
+                self.clip.source_duration = Some(duration);
                 self.clip.timeline = Some(PlayCoreTimeline::new(duration));
             }
         }
@@ -222,17 +239,30 @@ impl MediaWorkspace {
                 let Some(anchor) = self.clip.selection_anchor else {
                     return;
                 };
+                if !self.clip.selection_dragging {
+                    self.pause_editor(cx);
+                    self.clip.active_selection = Some(self.clip.selections.len());
+                    self.clip.selections.push(PlayCoreExportTrim {
+                        start: anchor,
+                        end: anchor,
+                    });
+                }
                 let duration = self.edited_duration();
                 let gap = Duration::from_millis(1).min(duration);
                 let start = anchor.min(position).min(duration.saturating_sub(gap));
                 let end = anchor.max(position).max(start + gap).min(duration);
-                self.clip.selection = Some(PlayCoreExportTrim { start, end });
+                if let Some(index) = self.clip.active_selection {
+                    self.clip.selections[index] = PlayCoreExportTrim { start, end };
+                }
                 self.clip.selection_dragging = true;
                 self.clip.error = None;
                 cx.notify();
             }
             TimelineTarget::SelectionStart | TimelineTarget::SelectionEnd => {
-                let Some(mut range) = self.clip.selection else {
+                let Some(index) = self.clip.active_selection else {
+                    return;
+                };
+                let Some(mut range) = self.clip.selections.get(index).copied() else {
                     return;
                 };
                 if self.clip.selection_resize != Some(target) {
@@ -244,7 +274,7 @@ impl MediaWorkspace {
                 } else {
                     range.end = position.max(range.start + gap).min(self.edited_duration());
                 }
-                self.clip.selection = Some(range);
+                self.clip.selections[index] = range;
                 self.clip.selection_dragging = true;
                 self.clip.error = None;
                 cx.notify();
@@ -261,7 +291,12 @@ impl MediaWorkspace {
         let ratio = ((point.x.as_f32() - bounds.origin.x.as_f32())
             / bounds.size.width.as_f32().max(1.0))
         .clamp(0.0, 1.0);
-        Some(duration.mul_f64(ratio as f64))
+        let (start, span) = self.timeline_viewport();
+        let position = start + span.mul_f64(ratio as f64);
+        Some(
+            Duration::from_secs_f64((position.as_secs_f64() * 1000.0).round() / 1000.0)
+                .min(duration),
+        )
     }
 
     pub(in crate::gui::home::media_workspace) fn cancel_timeline_selection(
@@ -271,7 +306,9 @@ impl MediaWorkspace {
         if self.save_in_progress {
             return;
         }
-        self.clip.selection = None;
+        self.clip.selections.clear();
+        log::info!("[media-editor:selection] cleared all selections");
+        self.clip.active_selection = None;
         self.clip.selection_anchor = None;
         self.clip.selection_dragging = false;
         self.clip.selection_resize = None;
@@ -280,21 +317,23 @@ impl MediaWorkspace {
 
     pub(in crate::gui::home::media_workspace) fn begin_selection_resize(
         &mut self,
+        index: usize,
         target: TimelineTarget,
         cx: &mut Context<Self>,
     ) {
         if self.save_in_progress {
             return;
         }
-        if self.clip_range(cx).is_none() || self.clip.selection.is_none() {
+        if self.clip_range(cx).is_none() || index >= self.clip.selections.len() {
             return;
         }
         self.clip.selection_anchor = None;
         self.clip.selection_dragging = false;
         self.clip.selection_resize = Some(target);
+        self.clip.active_selection = Some(index);
         self.pause_editor(cx);
         log::info!(
-            "[media-editor:selection] resizing {} boundary",
+            "[media-editor:selection] resizing index={index} {} boundary",
             if target == TimelineTarget::SelectionStart {
                 "start"
             } else {
@@ -317,11 +356,10 @@ impl MediaWorkspace {
         let Some(position) = self.timeline_position(point) else {
             return;
         };
-        self.cancel_timeline_selection(cx);
+        self.clip.active_selection = None;
+        self.clip.selection_dragging = false;
+        self.clip.selection_resize = None;
         self.clip.selection_anchor = Some(position);
-        self.clear_preview();
-        self.play_core.update(cx, |player, cx| player._pause(cx));
-        self.seek_editor(position, cx);
     }
 
     pub(in crate::gui::home::media_workspace) fn finish_timeline_selection(
@@ -346,10 +384,65 @@ impl MediaWorkspace {
         self.clip.selection_dragging = false;
         self.clip.selection_resize = None;
         if was_dragging {
-            if let Some(range) = self.clip.selection {
+            if let Some(range) = self
+                .clip
+                .active_selection
+                .and_then(|index| self.clip.selections.get(index))
+                .copied()
+            {
                 self.seek_editor(range.start, cx);
             }
+            self.normalize_selections();
             self.log_clip_selection(cx);
+        }
+        self.clip.active_selection = None;
+        cx.notify();
+    }
+
+    fn normalize_selections(&mut self) {
+        self.clip.selections.sort_by_key(|range| range.start);
+        let mut merged: Vec<PlayCoreExportTrim> = Vec::new();
+        for range in self.clip.selections.drain(..) {
+            if range.start >= range.end {
+                continue;
+            }
+            if let Some(last) = merged.last_mut().filter(|last| range.start <= last.end) {
+                last.end = last.end.max(range.end);
+            } else {
+                merged.push(range);
+            }
+        }
+        self.clip.selections = merged;
+    }
+
+    pub(in crate::gui::home::media_workspace) fn play_timeline_at(
+        &mut self,
+        point: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.clip_range(cx).is_none() {
+            return;
+        }
+        let Some(position) = self.timeline_position(point) else {
+            return;
+        };
+        let end = self.edited_duration();
+        log::info!(
+            "[media-editor:seek] timeline click: edited={position:?} end={end:?} selections={} play={}",
+            self.clip.selections.len(),
+            position < end
+        );
+        if position < end {
+            self.start_preview(
+                PlayCoreExportTrim {
+                    start: position,
+                    end,
+                },
+                cx,
+            );
+        } else {
+            self.pause_editor(cx);
+            self.seek_editor(position, cx);
         }
     }
 
@@ -370,6 +463,7 @@ impl MediaWorkspace {
             .map(PlayCoreTimeline::new);
         self.clip.error = None;
         self.cancel_timeline_selection(cx);
+        self.reset_timeline_zoom(cx);
         self.seek_editor(Duration::ZERO, cx);
         log::info!("[media-editor:timeline] reset edits to full source");
     }
@@ -396,13 +490,27 @@ impl MediaWorkspace {
     }
 
     fn start_preview(&mut self, range: PlayCoreExportTrim, cx: &mut Context<Self>) {
+        self.start_preview_ranges(vec![range], true, cx);
+    }
+
+    fn start_preview_ranges(
+        &mut self,
+        selections: Vec<PlayCoreExportTrim>,
+        auto_next: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(timeline) = self.clip.timeline.as_ref() else {
             return;
         };
-        let ranges = timeline.ranges_for(range);
+        let ranges: Vec<_> = selections
+            .into_iter()
+            .flat_map(|range| timeline.ranges_for(range))
+            .collect();
+        if ranges.is_empty() {
+            return;
+        }
         self.clear_preview();
-        self.clip.preview_auto_next =
-            self.clip.selection.is_none() && range.end == self.edited_duration();
+        self.clip.preview_auto_next = auto_next;
         self.clip.error = None;
         self.clip.preview_ranges = ranges.into();
         self.play_next_preview(cx);
@@ -415,7 +523,17 @@ impl MediaWorkspace {
         let Some(full) = self.clip_range(cx) else {
             return;
         };
-        self.start_preview(self.clip.selection.unwrap_or(full), cx);
+        let auto_next = self.clip.selections.is_empty();
+        let ranges = if auto_next {
+            vec![full]
+        } else {
+            self.clip.selections.clone()
+        };
+        log::info!(
+            "[media-editor:preview] selected_ranges={} full_timeline={auto_next}",
+            ranges.len()
+        );
+        self.start_preview_ranges(ranges, auto_next, cx);
     }
 
     pub(in crate::gui::home::media_workspace) fn toggle_editor_playback(
@@ -434,20 +552,21 @@ impl MediaWorkspace {
         let Some(full) = self.clip_range(cx) else {
             return;
         };
-        let range = self.clip.selection.unwrap_or(full);
-        let position = self.edited_position(cx);
-        let start = if position >= range.start && position < range.end {
-            position
+        let auto_next = self.clip.selections.is_empty();
+        let mut ranges = if auto_next {
+            vec![full]
         } else {
-            range.start
+            self.clip.selections.clone()
         };
-        self.start_preview(
-            PlayCoreExportTrim {
-                start,
-                end: range.end,
-            },
-            cx,
-        );
+        let position = self.edited_position(cx);
+        if let Some(index) = ranges
+            .iter()
+            .position(|range| position >= range.start && position < range.end)
+        {
+            ranges.drain(..index);
+            ranges[0].start = position;
+        }
+        self.start_preview_ranges(ranges, auto_next, cx);
     }
 
     pub(in crate::gui::home::media_workspace) fn delete_selected_clip(
@@ -457,22 +576,27 @@ impl MediaWorkspace {
         if self.save_in_progress {
             return;
         }
-        let Some(selection) = self.clip.selection else {
+        if self.clip.selections.is_empty() {
+            return;
+        }
+        self.normalize_selections();
+        let selections = self.clip.selections.clone();
+        let Some(start) = selections.first().map(|range| range.start) else {
             return;
         };
         self.clear_preview();
         self.play_core.update(cx, |player, cx| player._pause(cx));
         if let Some(timeline) = self.clip.timeline.as_mut() {
-            timeline.delete(selection);
+            for selection in selections.iter().rev() {
+                timeline.delete(*selection);
+            }
         }
         self.cancel_timeline_selection(cx);
         self.clip.error = None;
         let duration = self.edited_duration();
-        self.seek_editor(selection.start.min(duration), cx);
+        self.seek_editor(start.min(duration), cx);
         log::info!(
-            "[media-editor:timeline] deleted {:?}..{:?}; remaining={:?} spans={}",
-            selection.start,
-            selection.end,
+            "[media-editor:timeline] deleted selections={selections:?}; remaining={:?} spans={}",
             duration,
             self.clip
                 .timeline
@@ -484,9 +608,10 @@ impl MediaWorkspace {
     }
 
     pub(in crate::gui::home::media_workspace) fn log_clip_selection(&self, _: &Context<Self>) {
-        if let Some(range) = self.clip.selection {
+        for (index, range) in self.clip.selections.iter().enumerate() {
             log::info!(
-                "[media-editor:selection] edited range {:?}..{:?} length={:?}",
+                "[media-editor:selection] index={index} count={} edited range {:?}..{:?} length={:?}",
+                self.clip.selections.len(),
                 range.start,
                 range.end,
                 range.end - range.start

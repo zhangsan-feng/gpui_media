@@ -22,6 +22,20 @@ impl PlayCore {
         let playbin = gst::ElementFactory::make("playbin3")
             .name("video-playbin")
             .build()?;
+        // GStreamer 1.28.1's autoaudiosink selects wasapi2sink on Windows.
+        // A flushing seek can fail there with AUDCLNT_E_BUFFER_TOO_LARGE.
+        // Use the WASAPI backend already shipped in our Windows runtime.
+        #[cfg(target_os = "windows")]
+        {
+            let audio_sink = gst::ElementFactory::make("wasapisink")
+                .name("player-audio-output")
+                .property("exclusive", false)
+                .property("low-latency", false)
+                .build()
+                .context("创建 Windows WASAPI 音频输出失败")?;
+            playbin.set_property("audio-sink", &audio_sink);
+            log::info!("[gst:audio-output] backend=wasapisink exclusive=false low_latency=false");
+        }
         let mut headers = self.player_static.headers.clone();
         if !headers.contains_key(reqwest::header::USER_AGENT) {
             headers.insert(
@@ -176,9 +190,13 @@ impl PlayCore {
         playbin.set_property("video-sink", &appsink);
         playbin.set_property("volume", &(self.volume.value as f64));
         playbin.set_property("uri", &self.player_static.url);
-        playbin.set_state(gst::State::Paused)?;
+        if let Err(error) = playbin.set_state(gst::State::Paused) {
+            let _ = playbin.set_state(gst::State::Null);
+            return Err(error).context("播放管线无法进入预加载状态");
+        }
 
         self.pipeline.pipeline = Some(playbin);
+        self.start_local_duration_probe(cx);
         self.start_event_bus(cx);
         self.start_loading_timeout_task(cx);
         Ok(())

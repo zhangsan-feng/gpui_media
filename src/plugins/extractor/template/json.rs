@@ -1,4 +1,5 @@
 use super::ExtractedItem;
+#[cfg(test)]
 use super::css;
 use crate::com::request::HttpClient;
 use crate::plugins::extractor::config::{
@@ -7,6 +8,7 @@ use crate::plugins::extractor::config::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+#[cfg(test)]
 pub(crate) async fn fetch(url: &str, config: &PlatformConfig) -> anyhow::Result<Value> {
     fetch_with_headers(url, config, css::headers(&config.headers)).await
 }

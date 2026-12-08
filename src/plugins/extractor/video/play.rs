@@ -1,30 +1,7 @@
 use super::FetchDocument;
 use crate::drive::{NetworkStatic, NetworkStaticInterface};
 use crate::plugins::extractor::config::{self, PlatformConfig};
-#[cfg(test)]
-use futures_util::future::join_all;
 use gpui_kit::http_client::Url;
-
-#[cfg(test)]
-pub(crate) async fn filter_playable(items: Vec<NetworkStatic>) -> Vec<NetworkStatic> {
-    join_all(items.into_iter().map(|item| async move {
-        let candidate = item.clone();
-        let playable = tokio::task::spawn_blocking(move || {
-            let details = candidate.func.detail(&candidate);
-            details.iter().any(|detail| {
-                let source = detail.func.play(detail);
-                !source.trim().is_empty()
-            })
-        })
-        .await
-        .unwrap_or(false);
-        playable.then_some(item)
-    }))
-    .await
-    .into_iter()
-    .flatten()
-    .collect()
-}
 
 pub(crate) struct ConfiguredVideoInterface {
     pub(crate) config: PlatformConfig,
@@ -32,8 +9,6 @@ pub(crate) struct ConfiguredVideoInterface {
 }
 
 impl NetworkStaticInterface for ConfiguredVideoInterface {
-    fn download(&self, _params: &NetworkStatic) {}
-
     fn play(&self, params: &NetworkStatic) -> String {
         if params.source.trim().is_empty() {
             // log::warn!("[video:play] empty source, id={}", params.id);

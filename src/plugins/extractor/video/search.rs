@@ -72,7 +72,7 @@ pub(crate) fn build_items(
                 img: item.image,
                 author: config.id.clone(),
                 category: config.category.clone(),
-                headers: config::video_headers(config, &source, false),
+                headers: config::video_headers(config, false),
                 extra: item.extra,
                 source,
                 func: Arc::new(ConfiguredVideoInterface {

@@ -13,7 +13,7 @@ use player_core::{
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const MODE_TRANSITION_DURATION: Duration = Duration::from_millis(500);
+const PANEL_TRANSITION_DURATION: Duration = Duration::from_millis(500);
 
 gpui_kit::actions!(media_workspace, [TogglePlayback, DeleteSelection]);
 
@@ -21,8 +21,12 @@ gpui_kit::actions!(media_workspace, [TogglePlayback, DeleteSelection]);
 struct ClipSelection {
     source_key: String,
     timeline: Option<PlayCoreTimeline>,
-    selection: Option<PlayCoreExportTrim>,
+    source_duration: Option<Duration>,
+    selections: Vec<PlayCoreExportTrim>,
+    active_selection: Option<usize>,
     timeline_bounds: Option<Bounds<Pixels>>,
+    timeline_zoom_step: u8,
+    timeline_view_start: Duration,
     error: Option<String>,
     selection_anchor: Option<Duration>,
     selection_dragging: bool,
@@ -61,23 +65,15 @@ enum ExportStatus {
     Error(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkspaceMode {
-    Playback,
-    Editing,
-}
-
 pub struct MediaWorkspace {
-    mode: WorkspaceMode,
     auto_play_next: bool,
-    mode_animation_id: u64,
-    mode_animation_from: f32,
-    mode_animation_started: Option<Instant>,
     play_core: Entity<PlayCore>,
     play_list: Vec<player_core::PlayStatic>,
     current_index: Option<usize>,
     side_panel_state: SidePanelState,
     side_panel_animation_id: u64,
+    side_panel_animation_from: f32,
+    side_panel_animation_started: Option<Instant>,
     play_list_state: UniformListScrollHandle,
     network_url_input: Entity<InputState>,
     _network_url_input_subscription: Subscription,
@@ -98,7 +94,7 @@ impl MediaWorkspace {
         ]);
         let play_core = cx.new(|cx| {
             let mut player = PlayCore::new(window, cx);
-            player._set_retain_source_at_end(false);
+            player._set_retain_source_at_end(true);
             player
         });
         cx.observe(&play_core, |this, _, cx| {
@@ -122,19 +118,17 @@ impl MediaWorkspace {
         );
 
         log::info!(
-            "[media-workspace] initialized shared player and editor; mode=Playback auto_play_next=true"
+            "[media-workspace] initialized shared player and editor; timeline_visible=true auto_play_next=true"
         );
         Self {
-            mode: WorkspaceMode::Playback,
             auto_play_next: true,
-            mode_animation_id: 0,
-            mode_animation_from: 0.0,
-            mode_animation_started: None,
             play_core,
             play_list: Vec::new(),
             current_index: None,
             side_panel_state: SidePanelState::Open,
             side_panel_animation_id: 0,
+            side_panel_animation_from: 1.0,
+            side_panel_animation_started: None,
             play_list_state: UniformListScrollHandle::new(),
             network_url_input,
             _network_url_input_subscription: network_url_input_subscription,

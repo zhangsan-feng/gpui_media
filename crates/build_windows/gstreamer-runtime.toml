@@ -21,6 +21,7 @@ platform_dlls = [
 ]
 required_features = [
     "playbin3",
+    "wasapisink",
     "appsink",
     "audioconvert",
     "audioresample",

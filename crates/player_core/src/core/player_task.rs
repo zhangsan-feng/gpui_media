@@ -108,12 +108,7 @@ impl PlayCore {
             if let Some(position) = pipeline.query_position::<gstreamer::ClockTime>() {
                 self.progress.position = self.clock_to_duration(position);
             }
-            if self
-                .progress
-                .duration
-                .map(|duration| duration.is_zero())
-                .unwrap_or(true)
-            {
+            if !self.progress.duration_is_exact && !self.progress.duration_probe_pending {
                 if let Some(duration) = pipeline.query_duration::<gstreamer::ClockTime>() {
                     let duration = self.clock_to_duration(duration);
                     if !duration.is_zero() {

@@ -36,8 +36,8 @@ impl PlayCore {
                 while let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(0)) {
                     match message.view() {
                         gst::MessageView::Error(error) => {
-                            log::info!(
-                                "[gst:error] source={} error={} debug={:?}",
+                            log::error!(
+                                "[gst:error] session={session_id} source={} error={} debug={:?}",
                                 message
                                     .src()
                                     .map(|src| src.path_string())
@@ -57,7 +57,7 @@ impl PlayCore {
                             break;
                         }
                         gst::MessageView::Warning(warning) => {
-                            log::info!(
+                            log::warn!(
                                 "[gst:warning] source={} warning={} debug={:?}",
                                 message
                                     .src()
@@ -186,6 +186,7 @@ impl PlayCore {
                             }
                         }
                         gst::MessageView::Eos(_) => {
+                            let observed_position = pipeline.query_position::<gst::ClockTime>();
                             let retained = this
                                 .update(cx, |this, cx| {
                                     if !this.pipeline.is_current_session(session_id) {
@@ -208,7 +209,7 @@ impl PlayCore {
                                         this.progress.position = end;
                                     }
                                     log::info!(
-                                        "[gst:preview] reached end; source retained at {:?}",
+                                        "[gst:preview] reached end; source retained at {:?}; pipeline_position={observed_position:?}",
                                         end
                                     );
                                     // Retaining the source must not hide natural completion

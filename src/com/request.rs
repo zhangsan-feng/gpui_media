@@ -1,11 +1,8 @@
-use futures_util::StreamExt;
 use gpui_kit::http_client::http::HeaderMap;
 use log::error;
-use reqwest::{ClientBuilder, Response, multipart};
-use std::path::Path;
+use reqwest::{ClientBuilder, Response};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 
 const MAX_REQUEST_ATTEMPTS: usize = 3;
 const RETRY_DELAYS: [Duration; MAX_REQUEST_ATTEMPTS - 1] =
@@ -130,59 +127,6 @@ impl HttpClient {
         unreachable!("request attempts must be greater than zero");
     }
 
-    pub async fn download_file(
-        &self,
-        file_name: String,
-        url: String,
-        header: HeaderMap,
-    ) -> anyhow::Result<()> {
-        if Path::new(&file_name).exists() {
-            return Ok(());
-        }
-
-        println!("当前下载: {}", file_name);
-        let response = match self
-            .send_with_retry("下载", &url, || {
-                self.client.get(&url).headers(header.clone())
-            })
-            .await
-        {
-            Ok(response) => response,
-            Err(err) => {
-                error!("下载请求失败 [{}]: {}", url, err);
-                return Err(err);
-            }
-        };
-
-        if !response.status().is_success() {
-            error!("下载请求失败 [{}], 状态码: {}", url, response.status());
-            return Err(anyhow::anyhow!("response not 200 "));
-        }
-
-        let mut file = tokio::fs::File::create(&file_name).await?;
-        let mut stream = response.bytes_stream();
-
-        while let Some(chunk) = stream.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(err) => {
-                    error!(
-                        "下载数据读取失败 [{}]: {}{}",
-                        url,
-                        err,
-                        timeout_suffix(&err)
-                    );
-                    return Err(err.into());
-                }
-            };
-            file.write_all(&chunk).await?;
-        }
-
-        file.flush().await?;
-        println!("下载完成: {}", file_name);
-        Ok(())
-    }
-
     pub async fn get_for_html(
         &self,
         url: &str,
@@ -222,43 +166,6 @@ impl HttpClient {
             }
         };
 
-        response.handle().await
-    }
-
-    pub async fn post(
-        &self,
-        url: &str,
-        header: HeaderMap,
-        body: serde_json::Value,
-    ) -> anyhow::Result<serde_json::Value, anyhow::Error> {
-        let response = match self
-            .send_with_retry("POST", url, || {
-                self.client.post(url).headers(header.clone()).json(&body)
-            })
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                error!("POST请求失败 [{}]: {}", url, e);
-                return Err(anyhow::anyhow!("POST请求失败: {}", e));
-            }
-        };
-
-        response.handle().await
-    }
-
-    pub async fn post_form(
-        &self,
-        url: String,
-        form: multipart::Form,
-    ) -> anyhow::Result<serde_json::Value, anyhow::Error> {
-        let response = match self.client.post(&url).multipart(form).send().await {
-            Ok(r) => r,
-            Err(e) => {
-                error!("POST表单请求失败 [{}]: {}{}", url, e, timeout_suffix(&e));
-                return Err(anyhow::anyhow!("POST表单请求失败: {}", e));
-            }
-        };
         response.handle().await
     }
 }

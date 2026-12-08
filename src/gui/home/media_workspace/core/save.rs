@@ -1,11 +1,10 @@
-use super::super::{ExportStatus, MediaWorkspace, WorkspaceMode};
+use super::super::{ExportStatus, MediaWorkspace};
 use gpui_kit::{AsyncApp, Context};
 use player_core::PlayCoreExport;
 
 impl MediaWorkspace {
     pub(in crate::gui::home::media_workspace) fn can_save_edits(&self, cx: &Context<Self>) -> bool {
-        if self.mode != WorkspaceMode::Editing
-            || self.export_in_progress
+        if self.export_in_progress
             || self.playlist_delete_in_progress
             || self.clip_range(cx).is_none()
         {

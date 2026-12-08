@@ -58,3 +58,32 @@ fn empty_and_reversed_deletions_leave_media_intact() {
     timeline.delete(range(4, 2));
     assert_eq!(timeline.ranges(), &[range(0, 6)]);
 }
+
+#[test]
+fn corrected_duration_extends_retained_tail_and_preserves_middle_deletion() {
+    let mut timeline = PlayCoreTimeline::new(seconds(68));
+    timeline.delete(range(10, 14));
+    timeline.update_source_duration(seconds(68), seconds(71));
+    assert_eq!(timeline.ranges(), &[range(0, 10), range(14, 71)]);
+    assert_eq!(timeline.duration(), seconds(67));
+    assert_eq!(timeline.source_position(seconds(66)), Some(seconds(70)));
+}
+
+#[test]
+fn corrected_duration_does_not_restore_deleted_tail_or_empty_timeline() {
+    let mut timeline = PlayCoreTimeline::new(seconds(68));
+    timeline.delete(range(60, 68));
+    timeline.update_source_duration(seconds(68), seconds(71));
+    assert_eq!(timeline.ranges(), &[range(0, 60)]);
+    timeline.delete(range(0, 60));
+    timeline.update_source_duration(seconds(71), seconds(74));
+    assert!(timeline.ranges().is_empty());
+}
+
+#[test]
+fn corrected_shorter_duration_clamps_ranges_to_source_end() {
+    let mut timeline = PlayCoreTimeline::new(seconds(71));
+    timeline.delete(range(10, 14));
+    timeline.update_source_duration(seconds(71), seconds(64));
+    assert_eq!(timeline.ranges(), &[range(0, 10), range(14, 64)]);
+}

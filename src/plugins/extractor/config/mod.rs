@@ -53,13 +53,6 @@ impl FieldConfig {
             attribute: None,
         }
     }
-
-    pub fn attribute(selector: &str, attribute: &str) -> Self {
-        Self {
-            selector: selector.to_string(),
-            attribute: Some(attribute.to_string()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,13 +273,13 @@ pub(crate) fn play_extract_type(config: &PlatformConfig, play: &PlayConfig) -> E
     play.extract_type.unwrap_or(config.extract_type)
 }
 
+#[cfg(test)]
 pub(crate) fn headers(config: &PlatformConfig) -> reqwest::header::HeaderMap {
     css::headers(&config.headers)
 }
 
 pub(crate) fn video_headers(
     config: &PlatformConfig,
-    request_url: &str,
     navigation: bool,
 ) -> reqwest::header::HeaderMap {
     let mut headers = headers_with_browser_defaults(config, navigation);
@@ -307,12 +300,6 @@ pub(crate) fn video_headers(
             headers.insert(reqwest::header::ORIGIN, origin);
         }
     }
-    // log::info!(
-    //     "[video:http] url={} navigation={} headers={:?}",
-    //     request_url,
-    //     navigation,
-    //     headers.keys().map(|name| name.as_str()).collect::<Vec<_>>()
-    // );
     headers
 }
 
@@ -381,6 +368,7 @@ fn headers_with_browser_defaults(
     headers
 }
 
+#[cfg(test)]
 pub(crate) async fn fetch_document(
     url: &str,
     config: &PlatformConfig,
@@ -400,12 +388,10 @@ pub(crate) async fn fetch_video_document(
     extract_type: ExtractType,
 ) -> anyhow::Result<ExtractedDocument> {
     match extract_type {
-        ExtractType::Json => {
-            json::fetch_with_headers(url, config, video_headers(config, url, false))
-                .await
-                .map(ExtractedDocument::Json)
-        }
-        ExtractType::Css | ExtractType::Regex => css::fetch(url, &video_headers(config, url, true))
+        ExtractType::Json => json::fetch_with_headers(url, config, video_headers(config, false))
+            .await
+            .map(ExtractedDocument::Json),
+        ExtractType::Css | ExtractType::Regex => css::fetch(url, &video_headers(config, true))
             .await
             .map(ExtractedDocument::Html),
     }

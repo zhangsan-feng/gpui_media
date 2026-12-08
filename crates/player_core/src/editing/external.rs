@@ -21,6 +21,19 @@ impl PlayCoreTimeline {
     pub fn duration(&self) -> Duration {
         self.spans.iter().map(|span| span.end - span.start).sum()
     }
+    /// Reconcile updated source metadata without undoing intentional deletions.
+    pub fn update_source_duration(&mut self, previous: Duration, duration: Duration) {
+        if duration > previous {
+            if let Some(last) = self.spans.last_mut().filter(|span| span.end == previous) {
+                last.end = duration;
+            }
+        } else {
+            for span in &mut self.spans {
+                span.end = span.end.min(duration);
+            }
+            self.spans.retain(|span| span.start < span.end);
+        }
+    }
     pub fn delete(&mut self, selection: PlayCoreExportTrim) {
         self.remove_range(selection);
     }

@@ -37,9 +37,13 @@ impl PlayCore {
         }
 
         if let Err(error) = self.ensure_pipeline(cx) {
+            log::error!(
+                "[gst:play] pipeline initialization failed: session={} uri={} error={error:#}",
+                self.pipeline.session_id,
+                self.player_static.url
+            );
             self.reset_pipeline();
             self.pipeline.state = PlatState::Error("播放失败".to_string());
-            log::debug!("{}", error.backtrace());
             cx.notify();
             return;
         }
@@ -130,6 +134,8 @@ impl PlayCore {
         self.stop_pipeline_runtime(wait_for_null);
         self.pipeline.state = PlatState::UnLoading;
         self.progress.duration = None;
+        self.progress.duration_probe_pending = false;
+        self.progress.duration_is_exact = false;
         self.progress.position = Duration::ZERO;
         self.player_static_info.frame_info = Default::default();
         self.player_static_info.codec = None;
@@ -151,6 +157,7 @@ impl PlayCore {
         self.pipeline.invalidate_session();
         self.reset_pipeline_state_and_wait(wait_for_null);
         self.task.progress_task = None;
+        self.task.duration_probe_task = None;
         self.task.frame_task = None;
         self.task.bus_watch_task = None;
         self.task.loading_timeout_task = None;

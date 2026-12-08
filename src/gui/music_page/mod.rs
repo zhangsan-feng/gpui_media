@@ -2,14 +2,12 @@ mod music_player;
 
 use crate::component::color::rgb_to_u32;
 use crate::drive::NetworkStatic;
-use crate::plugins::extractor::audio;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use gpui_kit::component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use log::info;
 use music_player::MusicPlayer;
 use player_core::{PlayCoreGlobalState, PlayCoreStateEvent};
 use std::rc::Rc;
@@ -17,7 +15,6 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub struct MusicPage {
     music_data: Vec<NetworkStatic>,
-    is_loading: bool,
     vm_scroll_handle: VirtualListScrollHandle,
     music_search_keyword: Entity<InputState>,
     music_player: Entity<MusicPlayer>,
@@ -49,42 +46,13 @@ impl MusicPage {
                 .update(cx, |player, cx| player._play_next(*event_window_id, cx));
         })
         .detach();
-        let mut s = MusicPage {
+        MusicPage {
             music_data: Vec::new(),
-            is_loading: false,
             vm_scroll_handle: VirtualListScrollHandle::new(),
             music_search_keyword: cx
                 .new(|cx| InputState::new(window, cx).placeholder("input search music")),
             music_player: music_player_for_event,
-        };
-        // s.init_data(cx);
-        s
-    }
-
-    pub fn init_data(&mut self, cx: &mut Context<Self>) {
-        let entity = cx.entity().clone();
-        let mut cx_async = cx.to_async().clone();
-
-        self.is_loading = true;
-
-        cx.spawn(|_, _: &mut AsyncApp| async move {
-            let res = tokio::spawn(async move { audio::recommend().await });
-
-            match res.await {
-                Ok(r) => {
-                    entity.update(&mut cx_async, |this, cx| {
-                        this.is_loading = false;
-                        this.music_data = r.clone();
-                        this.music_player
-                            .update(cx, |player, cx| player._set_play_list(r, cx));
-
-                        cx.notify()
-                    });
-                }
-                Err(e) => info!("tokio runtime error: {:?}", e),
-            }
-        })
-        .detach();
+        }
     }
 
     fn vm_btn_play_music(

@@ -30,6 +30,8 @@ pub(crate) struct PlayerStaticInfo {
 #[derive(Default)]
 pub(crate) struct ProgressState {
     pub(crate) duration: Option<Duration>,
+    pub(crate) duration_probe_pending: bool,
+    pub(crate) duration_is_exact: bool,
     pub(crate) position: Duration,
     pub(crate) is_dragging: bool,
     pub(crate) pending_seek_position: Option<Duration>,
@@ -103,6 +105,7 @@ impl PipelineRuntime {
 
 #[derive(Default)]
 pub(crate) struct TaskRuntime {
+    pub(crate) duration_probe_task: Option<Task<()>>,
     pub(crate) progress_task: Option<Task<()>>,
     pub(crate) frame_task: Option<Task<()>>,
     pub(crate) bus_watch_task: Option<Task<()>>,

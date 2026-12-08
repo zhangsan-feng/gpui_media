@@ -8,13 +8,13 @@ use gpui_kit::*;
 use std::time::Duration;
 
 pub(super) fn timecode(time: Duration) -> String {
-    let millis = time.as_millis();
+    let centiseconds = time.as_millis() / 10;
     format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        millis / 3_600_000,
-        millis / 60_000 % 60,
-        millis / 1000 % 60,
-        millis % 1000
+        "{:02}:{:02}:{:02}.{:02}",
+        centiseconds / 360_000,
+        centiseconds / 6_000 % 60,
+        centiseconds / 100 % 60,
+        centiseconds % 100
     )
 }
 
@@ -27,7 +27,8 @@ impl MediaWorkspace {
         let duration = self.edited_duration();
         let position = self.edited_position(cx);
         let enabled = self.clip_range(cx).is_some();
-        let selection = self.clip.selection;
+        let selection = self.clip.selections.first().copied();
+        let (view_start, view_span) = self.timeline_viewport();
         let parts = self
             .clip
             .timeline
@@ -35,6 +36,16 @@ impl MediaWorkspace {
             .map(|timeline| timeline.ranges().len())
             .unwrap_or(0);
         v_flex()
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                if !cx.has_active_drag() && this.scroll_timeline(
+                    event.position,
+                    event.delta.pixel_delta(window.line_height()),
+                    event.modifiers.control,
+                    cx,
+                ) {
+                    cx.stop_propagation();
+                }
+            }))
             .w_full()
             .flex_shrink_0()
             .gap_3()
@@ -55,7 +66,17 @@ impl MediaWorkspace {
                             .text_size(px(13.))
                             .child("剪辑时间线"),
                     )
+                    .child(div().text_size(px(11.)).text_color(rgb_to_u32(148, 140, 163))
+                        .child(if self.clip.timeline_bounds.is_some_and(|bounds| {
+                            view_span.as_secs_f64() * 1000.0 <= bounds.size.width.as_f32() as f64 + 0.001
+                        }) { "毫秒精度 · Ctrl + 滚轮缩放" } else { "Ctrl + 滚轮缩放" }))
                     .child(div().flex_1())
+                    .when(self.clip.timeline_zoom_step > 0, |el| {
+                        el.child(self.timeline_button(
+                            "media-editor-fit-timeline", "适应", !self.save_in_progress,
+                            |this, _, _, cx| this.reset_timeline_zoom(cx), cx,
+                        ))
+                    })
                     .child(self.timeline_button(
                         "media-editor-reset-clip",
                         "重置",
@@ -72,6 +93,13 @@ impl MediaWorkspace {
                         },
                         enabled,
                         |this, _, _, cx| this.preview_clip(cx),
+                        cx,
+                    ))
+                    .child(self.timeline_button(
+                        "media-editor-clear-selections",
+                        "清除选区",
+                        enabled && !self.clip.selections.is_empty(),
+                        |this, _, _, cx| this.cancel_timeline_selection(cx),
                         cx,
                     ))
                     .child(
@@ -91,11 +119,11 @@ impl MediaWorkspace {
                     .text_color(rgb_to_u32(100, 116, 139))
                     .children(
                         (0..=4).map(|index| {
-                            div().child(timecode(duration.mul_f64(index as f64 / 4.0)))
+                            div().child(timecode(view_start + view_span.mul_f64(index as f64 / 4.0)))
                         }),
                     ),
             )
-            .child(self.render_timeline_track(duration, position, enabled, cx))
+            .child(self.render_timeline_track(position, enabled, cx))
             .child(
                 h_flex()
                     .w_full()
@@ -110,12 +138,18 @@ impl MediaWorkspace {
                             .child(format!("剪辑后 {} · {} 个片段", timecode(duration), parts)),
                     )
                     .when_some(selection, |el, range| {
-                        el.child(div().text_color(rgb_to_u32(168, 38, 122)).child(format!(
+                        let label = if self.clip.selections.len() == 1 {
+                            format!(
                             "选区 {} – {} · {}",
                             timecode(range.start),
                             timecode(range.end),
                             timecode(range.end - range.start)
-                        )))
+                            )
+                        } else {
+                            let total: Duration = self.clip.selections.iter().map(|range| range.end - range.start).sum();
+                            format!("{} 个选区 · 共 {}", self.clip.selections.len(), timecode(total))
+                        };
+                        el.child(div().text_color(rgb_to_u32(168, 38, 122)).child(label))
                     })
                     .child(div().flex_1())
                     .child(
@@ -154,13 +188,16 @@ impl MediaWorkspace {
 
     fn render_timeline_track(
         &self,
-        duration: Duration,
         position: Duration,
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let total = duration.as_secs_f32().max(0.001);
-        let position_ratio = (position.as_secs_f32() / total).clamp(0.0, 1.0);
+        let (view_start, view_span) = self.timeline_viewport();
+        let view_end = view_start + view_span;
+        let total = view_span.as_secs_f64().max(0.000_000_001);
+        let view_ratio =
+            |time: Duration| ((time.as_secs_f64() - view_start.as_secs_f64()) / total) as f32;
+        let position_ratio = view_ratio(position);
         let editor = cx.entity();
         let selection_editor = editor.clone();
         let drag = TimelineDrag {
@@ -177,31 +214,40 @@ impl MediaWorkspace {
                     .ranges()
                     .iter()
                     .enumerate()
-                    .map(|(index, span)| {
+                    .filter_map(|(index, span)| {
                         let start = offset;
                         let length = span.end - span.start;
                         offset += length;
-                        div()
-                            .id(("media-editor-kept-segment", index))
-                            .absolute()
-                            .left(relative(start.as_secs_f32() / total))
-                            .top(px(17.))
-                            .h(px(33.))
-                            .w(relative(length.as_secs_f32() / total))
-                            .border_1()
-                            .border_color(rgb_to_u32(218, 180, 218))
-                            .bg(rgb_to_u32(250, 232, 247))
-                            .rounded_sm()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .pt_1()
-                                    .text_size(px(11.))
-                                    .text_color(rgb_to_u32(168, 38, 122))
-                                    .text_ellipsis()
-                                    .child(format!("片段 {}", index + 1)),
-                            )
-                            .into_any_element()
+                        let visible_start = start.max(view_start);
+                        let visible_end = offset.min(view_end);
+                        if visible_start >= visible_end {
+                            return None;
+                        }
+                        Some(
+                            div()
+                                .id(("media-editor-kept-segment", index))
+                                .absolute()
+                                .left(relative(view_ratio(visible_start)))
+                                .top(px(17.))
+                                .h(px(33.))
+                                .w(relative(
+                                    ((visible_end - visible_start).as_secs_f64() / total) as f32,
+                                ))
+                                .border_1()
+                                .border_color(rgb_to_u32(218, 180, 218))
+                                .bg(rgb_to_u32(250, 232, 247))
+                                .rounded_sm()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .pt_1()
+                                        .text_size(px(11.))
+                                        .text_color(rgb_to_u32(168, 38, 122))
+                                        .text_ellipsis()
+                                        .child(format!("片段 {}", index + 1)),
+                                )
+                                .into_any_element(),
+                        )
                     })
                     .collect()
             })
@@ -228,6 +274,11 @@ impl MediaWorkspace {
                             this.begin_timeline_selection(event.position, cx);
                         }),
                     )
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        if let ClickEvent::Mouse(event) = event {
+                            this.play_timeline_at(event.up.position, cx);
+                        }
+                    }))
                     .on_drag(drag, move |_, _, window, cx| {
                         let position = window.mouse_position();
                         let _ = selection_editor.update(cx, |this, cx| {
@@ -274,104 +325,145 @@ impl MediaWorkspace {
                     .bg(rgb_to_u32(203, 213, 225))
             }))
             .children(parts)
-            .when_some(self.clip.selection, |el, range| {
-                let menu_editor = cx.entity();
-                el.child(
-                    div()
-                        .id("media-editor-selection")
-                        .absolute()
-                        .left(relative(range.start.as_secs_f32() / total))
-                        .top(px(14.))
-                        .h(px(38.))
-                        .w(relative((range.end - range.start).as_secs_f32() / total))
-                        .border_2()
-                        .border_color(rgb_to_u32(190, 48, 139))
-                        .bg(rgba(0xec489940))
-                        .rounded_sm()
-                        .when(enabled, |el| {
-                            el.child(
-                                self.render_selection_handle(TimelineTarget::SelectionStart, cx),
-                            )
-                            .child(self.render_selection_handle(TimelineTarget::SelectionEnd, cx))
-                        })
-                        .context_menu(move |menu, _, _| {
-                            let editor = menu_editor.clone();
-                            menu.item(PopupMenuItem::new("删除选区").disabled(!enabled).on_click(
-                                move |_, _, app| {
-                                    let _ = editor.update(app, |this, cx| {
-                                        this.delete_selected_clip(cx);
-                                    });
-                                },
+            .children(
+                self.clip
+                    .selections
+                    .iter()
+                    .enumerate()
+                    .map(|(index, range)| {
+                        let menu_editor = cx.entity();
+                        div()
+                            .id(("media-editor-selection", index))
+                            .absolute()
+                            .left(relative(view_ratio(range.start)))
+                            .top(px(14.))
+                            .h(px(38.))
+                            .w(relative(
+                                ((range.end - range.start).as_secs_f64() / total) as f32,
                             ))
-                        }),
-                )
-            })
-            .when(enabled, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(relative(position_ratio.min(0.998)))
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb_to_u32(15, 23, 42)),
-                )
-                .child(
-                    div()
-                        .id("media-editor-playhead-handle")
-                        .absolute()
-                        .left(relative(position_ratio.min(0.99)))
-                        .top_0()
-                        .w(px(10.))
-                        .h(px(14.))
-                        .rounded_sm()
-                        .bg(rgb_to_u32(15, 23, 42))
-                        .cursor_col_resize()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                window.focus(&this.focus_handle, cx);
-                                this.clip.selection_anchor = None;
-                                this.clip.selection_dragging = false;
-                                this.clip.selection_resize = None;
-                                this.pause_editor(cx);
-                            }),
-                        )
-                        .on_drag(
-                            TimelineDrag {
-                                owner: cx.entity_id(),
-                                target: TimelineTarget::Playhead,
-                            },
-                            |_, _, _, cx| cx.new(|_| Empty),
-                        ),
-                )
-            })
+                            .border_2()
+                            .border_color(rgb_to_u32(190, 48, 139))
+                            .bg(rgba(0xec489940))
+                            .rounded_sm()
+                            .when(enabled, |el| {
+                                el.child(self.render_selection_handle(
+                                    index,
+                                    TimelineTarget::SelectionStart,
+                                    cx,
+                                ))
+                                .child(
+                                    self.render_selection_handle(
+                                        index,
+                                        TimelineTarget::SelectionEnd,
+                                        cx,
+                                    ),
+                                )
+                            })
+                            .context_menu(move |menu, _, _| {
+                                let preview_editor = menu_editor.clone();
+                                let cancel_editor = menu_editor.clone();
+                                let editor = menu_editor.clone();
+                                menu.item(
+                                    PopupMenuItem::new("播放所选区域")
+                                        .disabled(!enabled)
+                                        .on_click(move |_, _, app| {
+                                            let _ = preview_editor.update(app, |this, cx| {
+                                                this.preview_clip(cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("取消选区")
+                                        .disabled(!enabled)
+                                        .on_click(move |_, _, app| {
+                                            let _ = cancel_editor.update(app, |this, cx| {
+                                                this.cancel_timeline_selection(cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("删除所有选区")
+                                        .disabled(!enabled)
+                                        .on_click(move |_, _, app| {
+                                            let _ = editor.update(app, |this, cx| {
+                                                this.delete_selected_clip(cx);
+                                            });
+                                        }),
+                                )
+                            })
+                            .into_any_element()
+                    }),
+            )
+            .when(
+                enabled && position >= view_start && position <= view_end,
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(relative(position_ratio.min(0.998)))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .bg(rgb_to_u32(15, 23, 42)),
+                    )
+                    .child(
+                        div()
+                            .id("media-editor-playhead-handle")
+                            .absolute()
+                            .left(relative(position_ratio.min(0.99)))
+                            .top_0()
+                            .w(px(10.))
+                            .h(px(14.))
+                            .rounded_sm()
+                            .bg(rgb_to_u32(15, 23, 42))
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    window.focus(&this.focus_handle, cx);
+                                    this.clip.selection_anchor = None;
+                                    this.clip.selection_dragging = false;
+                                    this.clip.selection_resize = None;
+                                    this.pause_editor(cx);
+                                }),
+                            )
+                            .on_drag(
+                                TimelineDrag {
+                                    owner: cx.entity_id(),
+                                    target: TimelineTarget::Playhead,
+                                },
+                                |_, _, _, cx| cx.new(|_| Empty),
+                            ),
+                    )
+                },
+            )
             .into_any_element()
     }
 
     fn render_selection_handle(
         &self,
+        index: usize,
         target: TimelineTarget,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_start = target == TimelineTarget::SelectionStart;
         let editor = cx.entity();
         div()
-            .id(if is_start {
-                "media-editor-selection-start"
-            } else {
-                "media-editor-selection-end"
-            })
+            .id((
+                if is_start {
+                    "media-editor-selection-start"
+                } else {
+                    "media-editor-selection-end"
+                },
+                index,
+            ))
             .absolute()
             .top(px(-2.))
             .bottom(px(-2.))
             .w(px(12.))
             .when(is_start, |el| el.left(px(-2.)))
             .when(!is_start, |el| el.right(px(-2.)))
-            .rounded_sm()
-            .bg(rgb_to_u32(190, 48, 139))
-            .hover(|style| style.bg(rgb_to_u32(157, 23, 106)))
             .cursor_col_resize()
             .flex()
             .items_center()
@@ -381,7 +473,7 @@ impl MediaWorkspace {
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     window.focus(&this.focus_handle, cx);
-                    this.begin_selection_resize(target, cx);
+                    this.begin_selection_resize(index, target, cx);
                 }),
             )
             .on_drag(
@@ -396,7 +488,18 @@ impl MediaWorkspace {
                     cx.new(|_| Empty)
                 },
             )
-            .child(div().w(px(2.)).h(px(16.)).rounded_sm().bg(white()))
+            .child(
+                div()
+                    .w(px(6.))
+                    .h(px(22.))
+                    .rounded_sm()
+                    .bg(rgb_to_u32(190, 48, 139))
+                    .hover(|style| style.bg(rgb_to_u32(157, 23, 106)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().w(px(1.)).h(px(10.)).rounded_sm().bg(white())),
+            )
             .into_any_element()
     }
 }

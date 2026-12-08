@@ -7,6 +7,7 @@ use gpui_kit::{
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, HeaderMap, HeaderValue, USER_AGENT};
 
 mod player_control;
+mod player_duration;
 mod player_event;
 mod player_media;
 mod player_pipeline;

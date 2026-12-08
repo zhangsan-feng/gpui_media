@@ -47,7 +47,6 @@ impl Debug for NetworkStatic {
 }
 
 pub trait NetworkStaticInterface {
-    fn download(&self, params: &NetworkStatic);
     fn play(&self, params: &NetworkStatic) -> String;
     fn detail(&self, params: &NetworkStatic) -> Vec<NetworkStatic>;
 }
@@ -55,8 +54,6 @@ pub trait NetworkStaticInterface {
 pub struct LocalStatic;
 
 impl NetworkStaticInterface for LocalStatic {
-    fn download(&self, _params: &NetworkStatic) {}
-
     fn play(&self, params: &NetworkStatic) -> String {
         let source = params.source.trim();
         if source.contains("://") {

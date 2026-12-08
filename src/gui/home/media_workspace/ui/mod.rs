@@ -1,10 +1,9 @@
-mod delete_dialog;
 mod export;
-mod mode_switch;
+mod panels;
 mod side_panel;
 mod timeline;
 
-use super::{DeleteSelection, MediaWorkspace, TogglePlayback, WorkspaceMode};
+use super::{DeleteSelection, MediaWorkspace, SidePanelState, TogglePlayback};
 use crate::component::color::rgb_to_u32;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -69,16 +68,8 @@ impl MediaWorkspace {
             .update(cx, |player, cx| player._volume_ui(cx).into_any_element());
         let duration = format!(
             "{} / {}",
-            timeline::timecode(if self.mode == WorkspaceMode::Editing {
-                self.edited_position(cx)
-            } else {
-                state.position
-            }),
-            timeline::timecode(if self.mode == WorkspaceMode::Editing {
-                self.edited_duration()
-            } else {
-                state.duration.unwrap_or_default()
-            })
+            timeline::timecode(self.edited_position(cx)),
+            timeline::timecode(self.edited_duration())
         );
         let title = if state.player.title.is_empty() {
             "导入视频或音频开始播放".to_owned()
@@ -104,11 +95,7 @@ impl MediaWorkspace {
                         div()
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if self.mode == WorkspaceMode::Editing {
-                                "素材预览"
-                            } else {
-                                "正在播放"
-                            }),
+                            .child("素材预览"),
                     )
                     .child(
                         div()
@@ -139,11 +126,6 @@ impl MediaWorkspace {
                     )
                     .child(frame),
             )
-            .when(self.mode == WorkspaceMode::Playback, |preview| {
-                preview.child(self.play_core.update(cx, |player, cx| {
-                    player._progress_ui(window, cx).into_any_element()
-                }))
-            })
             .child(
                 h_flex()
                     .w_full()
@@ -213,9 +195,7 @@ impl MediaWorkspace {
             .key_context("MediaWorkspace")
             .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| this.toggle_playback(cx)))
             .on_action(cx.listener(|this, _: &DeleteSelection, _, cx| {
-                if this.mode == WorkspaceMode::Editing {
-                    this.delete_selected_clip(cx);
-                }
+                this.delete_selected_clip(cx);
             }))
             .size_full()
             .min_w_0()
@@ -254,8 +234,7 @@ impl MediaWorkspace {
                         self.auto_play_next,
                         |this, _, _, cx| this.set_auto_play_next(!this.auto_play_next, cx),
                         cx,
-                    ))
-                    .child(self.render_mode_switch(cx)),
+                    )),
             )
             .child(
                 h_flex()
@@ -269,8 +248,8 @@ impl MediaWorkspace {
                     .child(self.render_preview(window, cx)),
             )
             .when(
-                self.mode == WorkspaceMode::Editing || self.mode_animation_started.is_some(),
-                |workspace| workspace.child(self.render_mode_timeline(cx)),
+                self.side_panel_state != SidePanelState::Closed,
+                |workspace| workspace.child(self.render_timeline_panel(cx)),
             )
             .child(self._render_export_status())
             .into_any_element()

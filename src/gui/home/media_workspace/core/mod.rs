@@ -2,18 +2,19 @@ mod editing;
 mod export;
 mod playback;
 mod save;
+mod viewport;
 
 pub(super) use export::export_format_label;
 
-use super::MediaWorkspace;
 use super::SidePanelState;
+use super::{MediaWorkspace, PANEL_TRANSITION_DURATION};
 use anyhow::Context as AnyhowContext;
 use gpui_kit::http_client::Url;
 use gpui_kit::{AsyncApp, Context, PathPromptOptions, Task, Window};
 use player_core::PlayStatic;
 use reqwest::header::HeaderMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::Instant;
 use uuid::Uuid;
 
 impl MediaWorkspace {
@@ -104,24 +105,51 @@ impl MediaWorkspace {
         .detach();
     }
 
+    pub(super) fn panel_transition_progress(&self) -> f32 {
+        let target = if matches!(
+            self.side_panel_state,
+            SidePanelState::Open | SidePanelState::Opening
+        ) {
+            1.0
+        } else {
+            0.0
+        };
+        let Some(started) = self.side_panel_animation_started else {
+            return target;
+        };
+        let progress = gpui_kit::ease_in_out(
+            (started.elapsed().as_secs_f32() / PANEL_TRANSITION_DURATION.as_secs_f32())
+                .clamp(0.0, 1.0),
+        );
+        self.side_panel_animation_from + (target - self.side_panel_animation_from) * progress
+    }
+
     pub(super) fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
         let next_state = match self.side_panel_state {
             SidePanelState::Open | SidePanelState::Opening => SidePanelState::Closing,
             SidePanelState::Closed | SidePanelState::Closing => SidePanelState::Opening,
         };
+        self.side_panel_animation_from = self.panel_transition_progress();
+        self.side_panel_animation_started = Some(Instant::now());
         self.side_panel_state = next_state;
         self.side_panel_animation_id = self.side_panel_animation_id.wrapping_add(1);
         let animation_id = self.side_panel_animation_id;
+        log::info!(
+            "[media-workspace:panels] expanded={} timeline_visible={} transition_ms=500",
+            next_state == SidePanelState::Opening,
+            next_state == SidePanelState::Opening
+        );
 
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(500))
+                .timer(PANEL_TRANSITION_DURATION)
                 .await;
             this.update(cx, |this, cx| {
                 if this.side_panel_animation_id != animation_id {
                     return;
                 }
 
+                this.side_panel_animation_started = None;
                 this.side_panel_state = match next_state {
                     SidePanelState::Opening => SidePanelState::Open,
                     SidePanelState::Closing => SidePanelState::Closed,
@@ -193,12 +221,7 @@ impl MediaWorkspace {
         cx.notify();
     }
 
-    pub(super) fn confirm_delete_playlist_item(
-        &mut self,
-        item: PlayStatic,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn delete_playlist_item(&mut self, item: PlayStatic, cx: &mut Context<Self>) {
         if self.playlist_delete_in_progress || self.save_in_progress {
             return;
         }
@@ -221,17 +244,8 @@ impl MediaWorkspace {
                 return;
             }
         };
-        self.open_playlist_delete_dialog(item, path, window, cx);
-    }
-
-    pub(super) fn delete_confirmed_playlist_item(
-        &mut self,
-        item: PlayStatic,
-        path: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
         log::info!(
-            "[media-editor:playlist-delete] confirmed in app dialog: item_id={} path={}",
+            "[media-editor:playlist-delete] deleting directly from context menu: item_id={} path={}",
             item.id,
             path.display()
         );

@@ -1,4 +1,5 @@
 mod play;
+#[cfg(test)]
 mod recommend;
 mod search;
 
@@ -17,6 +18,7 @@ type FetchDocument = Arc<
 
 use crate::plugins::extractor::config;
 use crate::plugins::extractor::config::{PlatformConfig, ResourceType};
+#[cfg(test)]
 pub use recommend::recommend;
 pub use search::search;
 

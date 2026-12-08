@@ -11,7 +11,7 @@ mod plugins;
 
 use gpui_kit::component::*;
 use gpui_kit::*;
-use log::{Level, info};
+use log::info;
 use player_core::{PlayCoreGlobalState, PlayCoreState};
 use reqwest_client::ReqwestClient;
 use rust_embed::RustEmbed;

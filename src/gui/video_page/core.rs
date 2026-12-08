@@ -6,33 +6,6 @@ use log::info;
 use player_core::{PlayCore, PlayCoreGlobalState, PlayCoreStateEvent, PlayStatic};
 
 impl VideoPage {
-    pub(super) fn init_data(&mut self, cx: &mut Context<Self>) {
-        let mut cx_async = cx.to_async().clone();
-        let entity = cx.entity().clone();
-        self.is_loading = true;
-
-        cx.spawn(move |_, _: &mut AsyncApp| async move {
-            let res = tokio::spawn(async move { video::recommend().await });
-            match res.await {
-                Ok(result) => {
-                    let _ = entity.update(&mut cx_async, |this, cx| {
-                        this.recommend_result = result;
-                        this.is_loading = false;
-                        cx.notify();
-                    });
-                }
-                Err(error) => {
-                    let _ = entity.update(&mut cx_async, |this, cx| {
-                        this.is_loading = false;
-                        cx.notify();
-                    });
-                    log::error!("video recommend task failed: {error}");
-                }
-            }
-        })
-        .detach();
-    }
-
     pub(super) fn search_video(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let mut cx_async = cx.to_async().clone();
         let entity = cx.entity().clone();

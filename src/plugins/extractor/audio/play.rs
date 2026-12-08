@@ -6,8 +6,6 @@ pub(crate) struct ConfiguredAudioInterface {
 }
 
 impl NetworkStaticInterface for ConfiguredAudioInterface {
-    fn download(&self, _params: &NetworkStatic) {}
-
     fn play(&self, params: &NetworkStatic) -> String {
         let Some(detail) = self.config.item_children.detail.as_ref() else {
             return params.source.clone();

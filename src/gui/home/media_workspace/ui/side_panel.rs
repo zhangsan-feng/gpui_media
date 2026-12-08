@@ -1,4 +1,4 @@
-use super::super::{MediaWorkspace, SidePanelState};
+use super::super::{MediaWorkspace, PANEL_TRANSITION_DURATION, SidePanelState};
 use crate::component::color::rgb_to_u32;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::Button;
@@ -10,7 +10,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use player_core::{PlayCoreMediaType, PlayCoreViewState};
 use std::rc::Rc;
-use std::time::Duration;
 
 impl MediaWorkspace {
     fn _render_media_queue_content(
@@ -141,13 +140,18 @@ impl MediaWorkspace {
             SidePanelState::Open => panel.into_any_element(),
             SidePanelState::Closed => panel.w(px(0.)).opacity(0.).into_any_element(),
             SidePanelState::Opening | SidePanelState::Closing => {
-                let opening = side_panel_state == SidePanelState::Opening;
+                let from = self.side_panel_animation_from;
+                let target = if side_panel_state == SidePanelState::Opening {
+                    1.0
+                } else {
+                    0.0
+                };
                 panel
                     .with_animation(
                         format!("media-editor-library-{animation_id}"),
-                        Animation::new(Duration::from_millis(500)).with_easing(ease_in_out),
+                        Animation::new(PANEL_TRANSITION_DURATION).with_easing(ease_in_out),
                         move |el, delta| {
-                            let progress = if opening { delta } else { 1.0 - delta };
+                            let progress = from + (target - from) * delta;
                             el.w(px(panel_width * progress)).opacity(progress)
                         },
                     )
@@ -295,6 +299,7 @@ impl MediaWorkspace {
                 .child("导入或拖入视频、音频开始播放")
                 .into_any_element()
         } else {
+            let index_width = px(play_list.len().to_string().len().max(2) as f32 * 8.0);
             // Fixed-height virtualization keeps total extent stable across redraws and resizes.
             let playlist_list = uniform_list(
                 "media_workspace-playlist",
@@ -327,6 +332,7 @@ impl MediaWorkspace {
                                 .rounded_lg()
                                 .flex()
                                 .items_center()
+                                .gap_2()
                                 .cursor_pointer()
                                 .bg(if is_current {
                                     rgb_to_u32(252, 226, 244)
@@ -366,11 +372,10 @@ impl MediaWorkspace {
                                     .item(
                                         PopupMenuItem::new("删除磁盘文件")
                                             .disabled(!is_local_file)
-                                            .on_click(move |_, window, app| {
+                                            .on_click(move |_, _, app| {
                                                 let _ = menu_player.update(app, |this, cx| {
-                                                    this.confirm_delete_playlist_item(
+                                                    this.delete_playlist_item(
                                                         delete_item.clone(),
-                                                        window,
                                                         cx,
                                                     );
                                                 });
@@ -379,7 +384,21 @@ impl MediaWorkspace {
                                 })
                                 .child(
                                     div()
-                                        .w_full()
+                                        .w(index_width)
+                                        .flex_shrink_0()
+                                        .text_right()
+                                        .text_size(px(12.))
+                                        .text_color(if is_current {
+                                            rgb_to_u32(168, 38, 122)
+                                        } else {
+                                            rgb_to_u32(148, 140, 163)
+                                        })
+                                        .child((index + 1).to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_size(px(13.))
                                         .text_ellipsis()
                                         .child(title),
